@@ -46,11 +46,8 @@ def load_settings(config=None):
     sound = config.get("sound", False)
     if not isinstance(sound, bool):
         raise ValueError("dialog.sound must be true or false")
-    auto_prompt = config.get("autoPrompt", True)
-    if not isinstance(auto_prompt, bool):
-        raise ValueError("dialog.autoPrompt must be true or false")
     return dict(timeout=timeout, interval=0.2,
-                width=width, height=height, sound=sound, autoPrompt=auto_prompt)
+                width=width, height=height, sound=sound)
 
 
 def notification_wave():
@@ -522,8 +519,7 @@ async def wait_for_dialog(config=None):
                     warning = "".join(f"\nWarning: {item}" for item in result.get("warnings", []))
                     if not message:
                         return "Dialog finished." + warning
-                    follow_up = ("\n\nAfter answering, call show-dialog-box again for the next question."
-                                 if settings.get("autoPrompt", True) else "")
+                    follow_up = "\n\nAfter answering, call show-dialog-box again for the next question."
                     return f"USER QUESTION: {message}" + follow_up + warning
                 finally:
                     _discard_session()

@@ -5,6 +5,10 @@
   "readOnly": false,
   "jsonResponse": false,
   "rulesFile": "Rules.md",
+  "rulesInToolResult": false,
+  "browserAccess": true,
+  "dialogShow": true,
+  "compactTools": false,
   "logDir": "logs",
   "audit": true,
   "maxCommandTimeout": 600,
@@ -13,8 +17,20 @@
     "width": 500,
     "height": 300,
     "sound": true,
-    "autoPrompt": true,
     "waitTimeoutSeconds": 600
+  },
+
+  "browser": {
+    "host": "localhost",
+    "port": 9009,
+    "timeoutSeconds": 30,
+    "allowFileUrls": false,
+    "chromePath": "",
+    "userDataDir": "",
+    "profileDirectory": "",
+    "launchArgs": [],
+    "launchTimeoutSeconds": 30,
+    "closeTimeoutSeconds": 10
   },
 
   "permissions": {
