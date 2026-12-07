@@ -5,7 +5,8 @@ MCP Local Access
 File tools    : list_files, read_file, search_text, file_info,
                 edit_file, multi_edit, create, move, delete
 Command tools : run_command, list_processes, check_process, stop_process
-Guide tool    : project_guide (Rules.md, also sent in the MCP instructions)
+Guide tool    : project_guide (Rules.md; its text is also part of the
+                description of read_file, or invoke_tool in compact mode)
 Dialog tool   : show-dialog-box ("dialogShow" in config.json)
 Compact mode  : "compactTools": true lists only get_tool_schema, invoke_tool
                 and show-dialog-box; the other tools run through invoke_tool
@@ -240,9 +241,6 @@ def switch(key: str, default: bool) -> bool:
 # Tools that are switched off are not registered, so clients never see them.
 BROWSER_ACCESS = switch("browserAccess", True)
 DIALOG_SHOW = switch("dialogShow", True)
-# Repeat Rules.md in the first tool result, for clients that do not pass the
-# MCP "instructions" field to the model.
-RULES_IN_TOOL_RESULT = switch("rulesInToolResult", False)
 # Show get_tool_schema + invoke_tool instead of every tool (fewer tokens).
 COMPACT_TOOLS = switch("compactTools", False)
 
@@ -1401,7 +1399,7 @@ Default for unmatched paths: {PERMISSIONS["default"]}
 """
 
 
-# Sent in the instructions and in the description of show-dialog-box itself, so
+# Sent first in the instructions and in the description of show-dialog-box, so
 # it also reaches clients that drop the instructions. Empty when switched off.
 DIALOG_INSTRUCTION = (
     "When using Local Access, always call show-dialog-box after completing a task "
@@ -1410,23 +1408,29 @@ DIALOG_INSTRUCTION = (
 ) if DIALOG_SHOW else ""
 
 
+# The owner's rules are sent once, in the description of a tool: every client
+# passes tool descriptions to the model, while some (Notion among them) drop the
+# MCP "instructions". The carrier is a tool nobody can switch off in the client
+# without losing the server altogether.
+RULES_CARRIER = "invoke_tool" if COMPACT_TOOLS else "read_file"
+
+
 def build_instructions() -> str:
-    """Usage notes plus the owner's project guide, delivered on connect."""
+    """Usage notes; the most important lines first, as clients may cut the end."""
     rules, source = read_rules()
-    base = "\n".join(filter(None, (BASE_INSTRUCTIONS, DIALOG_INSTRUCTION)))
-    if not rules:
-        return (
-            f"{base}\nProject guide: {source}. Create {RULES_FILENAME} in the "
-            "project root to have it delivered here automatically.\n"
+    if rules:
+        run = "project_guide through invoke_tool" if COMPACT_TOOLS else "project_guide"
+        pointer = (
+            f"The owner's project rules ({source}) are in the description of the "
+            f"{RULES_CARRIER} tool. Follow them from your first reply on. If you cannot "
+            f"see them there in full, run {run} first."
         )
-    return (
-        f"{base}\n"
-        f"===== Project guide from {source} - written by the owner, follow it =====\n\n"
-        f"{rules}\n\n"
-        f"===== end of {source} =====\n"
-        "The guide above is complete: do not call project_guide or read the file again "
-        "unless it changes.\n"
-    )
+    else:
+        pointer = (
+            f"Project guide: {source}. Create {RULES_FILENAME} in the project root "
+            "to have it delivered automatically."
+        )
+    return "\n".join(filter(None, (DIALOG_INSTRUCTION, pointer, BASE_INSTRUCTIONS)))
 
 
 mcp = FastMCP(
@@ -1435,27 +1439,6 @@ mcp = FastMCP(
     stateless_http=True,
     json_response=JSON_RESPONSE,
 )
-
-_rules_stamp: tuple | None = None
-
-
-def refresh_instructions() -> None:
-    """Re-read the guide when it changes, so a new session gets the current text.
-
-    Called on every request: editing Rules.md is enough, no server restart.
-    """
-    global _rules_stamp
-    path = find_rules_file()
-    try:
-        info = path.stat() if path else None
-        stamp = (str(path), info.st_mtime_ns, info.st_size) if info else None
-    except OSError:
-        stamp = None
-    if stamp == _rules_stamp:
-        return
-    _rules_stamp = stamp
-    mcp._mcp_server.instructions = build_instructions()
-
 
 # ------------------------------------------------------- tool registration ---
 
@@ -1488,7 +1471,7 @@ def tool(name: str | None = None, note: str = ""):
         mcp.add_tool(
             fn,
             name=tool_name,
-            description="\n\n".join(filter(None, (inspect.cleandoc(fn.__doc__ or ""), note))),
+            description="\n\n".join(filter(None, (note, inspect.cleandoc(fn.__doc__ or "")))),
             structured_output=False,
         )
         registered = mcp._tool_manager.get_tool(tool_name)
@@ -1499,19 +1482,6 @@ def tool(name: str | None = None, note: str = ""):
 
 
 # ---------------------------------------------------------- project guide ---
-
-# The guide belongs in the `instructions` field of the MCP handshake, and that
-# is where build_instructions() puts it. Some clients - Notion among them -
-# never pass that field to the model. For them "rulesInToolResult": true also
-# sends the guide with the first tool result of a conversation, the same way the
-# [processes] banner rides on every result.
-
-GUIDE_IDLE_SECONDS = 900  # a gap this long counts as a new conversation
-
-_guide_stamp: tuple | None = None
-_guide_sent = False
-_last_tool_call = 0.0
-
 
 def guide_stamp() -> tuple | None:
     """Identity of the guide file, so editing it counts as a new guide."""
@@ -1535,46 +1505,13 @@ def guide_text() -> str:
     )
 
 
-def mark_guide_delivered() -> None:
-    """Remember that the model has just received the guide."""
-    global _guide_stamp, _guide_sent, _last_tool_call
-    _guide_stamp = guide_stamp()
-    _guide_sent = True
-    _last_tool_call = time.time()
-
-
-def guide_banner() -> str:
-    """Guide text for the first tool result of a conversation, else empty.
-
-    Stateless HTTP leaves no session to hang this on, so "new conversation" is
-    approximated by three triggers: nothing sent since startup, the guide file
-    changed, or the calls went quiet for GUIDE_IDLE_SECONDS.
-    """
-    global _guide_stamp, _guide_sent, _last_tool_call
-    if not RULES_IN_TOOL_RESULT:
-        return ""
-    now = time.time()
-    idle = now - _last_tool_call
-    stamp = guide_stamp()
-    due = not _guide_sent or stamp != _guide_stamp or idle >= GUIDE_IDLE_SECONDS
-    _last_tool_call = now
-    if not due:
-        return ""
-    _guide_stamp = stamp
-    _guide_sent = True
-    text = guide_text()
-    return f"\n\n{text}" if text else ""
-
-
 @tool()
 def project_guide() -> str:
     """Read the owner's guide for this project: what it is, where things live, how to work here.
 
-    Call it before the other tools only if no "project guide" block is in your
-    context yet (instructions or an earlier tool result).
+    Call it only if those rules are not in your context yet, or are cut off.
     """
     text = guide_text()
-    mark_guide_delivered()
     if not text:
         _, source = read_rules()
         text = f"No project guide: {source}."
@@ -1588,9 +1525,6 @@ def list_files(path: str = ".", recursive: bool = False, max_depth: int = 3) -> 
     Use recursive=False (default) for one directory level. Set recursive=True to
     include nested folders, limited by max_depth. Noise folders such as
     node_modules, .git, dist and __pycache__ are always skipped.
-
-    If no "project guide" block is in your context yet, call project_guide
-    first: it carries the owner's rules for this project.
 
     Args:
         path: Relative project directory or explicitly granted external absolute directory. Defaults to the root.
@@ -3298,7 +3232,7 @@ async def browser_cdp_events(action: str = "read", domain: str = "", limit: int 
 
 
 def attach_status_banner() -> None:
-    """Append the project guide and the [processes] banner to tool results.
+    """Append the [processes] banner to tool results.
 
     Wrapping the tools centrally means the model sees running commands after
     any call, not only after the process tools, which is what keeps it from
@@ -3313,7 +3247,7 @@ def attach_status_banner() -> None:
     def wrap(inner):
         def append_banner(result):
             if isinstance(result, str):
-                return result + guide_banner() + status_banner()
+                return result + status_banner()
             return result
 
         if inspect.iscoroutinefunction(inner):
@@ -3374,7 +3308,7 @@ def compact_tools() -> int:
         item = find(tool_name)
         schema = json.dumps(item.parameters, ensure_ascii=False, separators=(",", ":"))
         text = f"{item.name}\n{item.description}\n\nParameters (JSON Schema): {schema}"
-        return text + guide_banner() + status_banner()
+        return text + status_banner()
 
     async def invoke_tool(tool_name: str, tool_input: dict | None = None):
         item = find(tool_name)
@@ -3397,8 +3331,7 @@ def compact_tools() -> int:
         "The tools below are run with invoke_tool. Call this first when you are not sure "
         "of a tool's parameters; once per tool is enough. A trailing ? marks an optional "
         "parameter.\n"
-        'If no "project guide" block is in your context yet, run project_guide first.\n\n'
-        + index
+        "\n" + index
     )
     invoke_tool.__doc__ = (
         "Run one of the tools listed in get_tool_schema, with its parameters in tool_input."
@@ -3409,6 +3342,48 @@ def compact_tools() -> int:
 
 
 HIDDEN_TOOL_COUNT = compact_tools() if COMPACT_TOOLS else 0
+
+
+# ----------------------------------------------------------- rules delivery ---
+
+
+def load_upfront(name: str) -> None:
+    """Ask clients that load tools on demand (Claude Code) to load this one now."""
+    item = mcp._tool_manager.get_tool(name)
+    if item is not None and "meta" in type(item).model_fields:  # newer mcp 1.x only
+        item.meta = {"anthropic/alwaysLoad": True}
+
+
+CARRIER_DOC = mcp._tool_manager.get_tool(RULES_CARRIER).description
+for name in (RULES_CARRIER, "show-dialog-box", *(("get_tool_schema",) if COMPACT_TOOLS else ())):
+    load_upfront(name)
+
+_rules_stamp: tuple | None = None
+
+
+def apply_rules() -> None:
+    """Put the current rules into the carrier description and the instructions."""
+    global _rules_stamp
+    _rules_stamp = guide_stamp()
+    rules = guide_text()
+    note = (
+        "Before your first reply read the owner's project rules below and follow them "
+        "for the whole conversation. If they break off without a closing ===== line, "
+        "run project_guide to get all of them."
+    ) if rules else ""
+    mcp._tool_manager.get_tool(RULES_CARRIER).description = "\n\n".join(
+        filter(None, (CARRIER_DOC, note, rules))
+    )
+    mcp._mcp_server.instructions = build_instructions()
+
+
+def refresh_rules() -> None:
+    """Re-read the rules when the file changes; no server restart is needed."""
+    if guide_stamp() != _rules_stamp:
+        apply_rules()
+
+
+apply_rules()
 
 
 # ------------------------------------------------------------------- auth ---
@@ -3451,7 +3426,7 @@ class BearerAuthMiddleware:
             return
 
         try:
-            refresh_instructions()
+            refresh_rules()
         except Exception:  # a broken guide file must never break a request
             pass
 

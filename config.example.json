@@ -5,7 +5,6 @@
   "readOnly": false,
   "jsonResponse": false,
   "rulesFile": "Rules.md",
-  "rulesInToolResult": false,
   "browserAccess": true,
   "dialogShow": true,
   "compactTools": false,

@@ -124,7 +124,6 @@ cp config.example.json config.json
   "readOnly": false,
   "jsonResponse": false,
   "rulesFile": "Rules.md",
-  "rulesInToolResult": false,
   "browserAccess": true,
   "dialogShow": true,
   "compactTools": false,
@@ -143,7 +142,6 @@ cp config.example.json config.json
 | `readOnly` | `true` disables `edit_file`, `multi_edit`, `create`, `delete`, `move` and `run_command`. |
 | `jsonResponse` | `true` is only needed for a client that cannot handle SSE responses. |
 | `rulesFile` | Path to the guide file for the model. Optional, see section 10. |
-| `rulesInToolResult` | `true` also sends `Rules.md` with the first tool result. Needed by clients that do not pass the `instructions` field to the model (Notion, for example). `false` by default. |
 | `browserAccess` | `false` — the `browser_*` tools are not registered and the browser port is not listened on. `true` by default. |
 | `dialogShow` | `false` — neither the `show-dialog-box` tool nor the rule to call it. `true` by default. |
 | `compactTools` | `true` — the client sees only `get_tool_schema`, `invoke_tool` and `show-dialog-box`; the other tools run through `invoke_tool`. Fewer tokens, but the client cannot disable them one by one or give them separate permissions. `false` by default. |
@@ -345,8 +343,8 @@ links are blocked. See "External directories and network paths" in section 11.
 | --- | --- |
 | `project_guide()` | Returns `Rules.md`: the project context and the working rules |
 
-The same text is sent in the MCP `instructions` field, so usually there is no
-need to call it. See also `rulesInToolResult` in section 5.
+The same text is already in a tool description (see section 10), so
+`project_guide` is needed only if the client did not load it or cut it off.
 
 ### Files
 
@@ -578,9 +576,14 @@ The idea is simple — not to explain the details of the project to the model in
 - The file name and its path can be changed in the `rulesFile` variable
   in `config.json`. If the variable is not set, the `Rules.md` file
   located in the folder specified in `rootDir` is used.
-- The file is re-read when it changes, a restart is not needed: the new text arrives in
-  the client's next session (with `"rulesInToolResult": true`, also with the next
-  tool result).
+- The file is always sent to the model, as one copy: in the description of
+  `read_file` (`invoke_tool` in compact mode). Do not switch that tool off in
+  the client.
+- Some clients cut long descriptions (Claude Code after 4096 characters by
+  default); the model then has to read the rest with `project_guide`.
+  The server takes at most 20,000 characters.
+- The file is re-read when it changes, no server restart is needed: the new text
+  arrives when the client fetches the tool list again (reconnect if necessary).
 
 ## 11. Permissions
 
